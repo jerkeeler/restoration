@@ -2,6 +2,7 @@ package parser
 
 import (
 	"log/slog"
+	"math"
 	"strconv"
 )
 
@@ -657,18 +658,104 @@ func (cmd UnknownCommand18) Refine(baseCommand *BaseCommand, data *[]byte) RawGa
 // 19 - Tribute
 // ========================================================================
 
+// tributeCommandType is the command type of a tribute order.
+const tributeCommandType = 19
+
+// tributeBodyLength is the tribute body: 4 int32 + 2 float + int8.
+const tributeBodyLength = 25
+
+// tributeResourceNames maps the resource id in a tribute body to its name. On build 606844, 0, 1 and 2 matched the
+// game's own "N <resource> sent to <player>" notices for the orders that could be checked. No other id has been seen,
+// so any other id is reported as "unknown" with its ResourceId.
+var tributeResourceNames = map[int32]string{
+	0: "gold",
+	1: "wood",
+	2: "food",
+}
+
+// TributeCommand is one tribute order: one resource from one player to another. On build 606844 the tribute dialog
+// issued one command per resource, so food, wood and gold sent together were three commands in the same tick.
+//
+// Body layout (25 bytes), as observed on build 606844:
+//
+//	+0  int32   -1 in every command seen
+//	+4  int32   -1 in every command seen
+//	+8  int32   resource id (0 gold, 1 wood, 2 food)
+//	+12 int32   receiving player number
+//	+16 float32 amount the recipient is to receive
+//	+20 float32 fee the sender is to pay on top of the amount
+//	+24 int8    1 in every command seen
+//
+// Observations about the fee on build 606844, not rules: of 49 orders, it was exactly 20% of the amount in 24 and
+// exactly 10% in 13 (one sender's rate fell from 20% to 10% within 30 s of ordering Tax Collectors). The other 12
+// were "send everything" orders: the amount was stockpile / (1 + that rate), rounded, and the fee the rest of the
+// stockpile. In one watched game, orders of 100 (fee 20) and 226 (fee 45) took 120 and 271 from the sender.
+//
+// This is the order as recorded. The replay holds no balances, so whether the game carried it out is not in the file.
+//
+// In every tribute record seen, the list where other commands carry their sender was empty, and the player number in
+// the 10-byte command prefix was the sender; parseGameCommand reads it from there.
 type TributeCommand struct {
 	BaseCommand
+	valid      bool
+	resourceId int32
+	recipient  int32
+	quantity   float32
+	fee        float32
 }
 
 func (cmd TributeCommand) Refine(baseCommand *BaseCommand, data *[]byte) RawGameCommand {
-	inputTypes := []func() int{unpackInt32, unpackInt32, unpackInt32, unpackInt32, unpackFloat, unpackFloat, unpackInt8}
-	byteLength := 0
-	for _, f := range inputTypes {
-		byteLength += f()
+	enrichBaseCommand(baseCommand, tributeBodyLength)
+	// Before tribute was formatted, its sender was read as player 0, so no real player's EAPM included it. Keep it out.
+	baseCommand.affectsEAPM = false
+	if data == nil || baseCommand.offset < 0 || baseCommand.offset+tributeBodyLength > len(*data) {
+		return TributeCommand{BaseCommand: *baseCommand}
 	}
-	enrichBaseCommand(baseCommand, byteLength)
-	return TributeCommand{*baseCommand}
+	return TributeCommand{
+		BaseCommand: *baseCommand,
+		valid:       true,
+		resourceId:  readInt32(data, baseCommand.offset+8),
+		recipient:   readInt32(data, baseCommand.offset+12),
+		quantity:    readFloat(data, baseCommand.offset+16),
+		fee:         readFloat(data, baseCommand.offset+20),
+	}
+}
+
+// TributePayload is the tribute order as the replay records it: Quantity is the amount for the recipient and Fee the
+// sender's charge on top of it. It is a recorded order, not a confirmed transfer.
+type TributePayload struct {
+	RecipientPlayerNum int
+	ResourceType       string
+	ResourceId         int
+	Quantity           float32
+	Fee                float32
+}
+
+func (cmd TributeCommand) Format(input FormatterInput) (ReplayGameCommand, bool) {
+	if !cmd.valid || !isFiniteFloat32(cmd.quantity) || !isFiniteFloat32(cmd.fee) {
+		return ReplayGameCommand{}, false
+	}
+	resourceType, ok := tributeResourceNames[cmd.resourceId]
+	if !ok {
+		slog.Warn("Unknown tribute resource type", "resourceId", cmd.resourceId)
+		resourceType = string(UnknownResource)
+	}
+	return ReplayGameCommand{
+		GameTimeSecs: cmd.GameTimeSecs(),
+		PlayerNum:    cmd.PlayerId(),
+		CommandType:  "tribute",
+		Payload: TributePayload{
+			RecipientPlayerNum: int(cmd.recipient),
+			ResourceType:       resourceType,
+			ResourceId:         int(cmd.resourceId),
+			Quantity:           cmd.quantity,
+			Fee:                cmd.fee,
+		},
+	}, true
+}
+
+func isFiniteFloat32(value float32) bool {
+	return !math.IsNaN(float64(value)) && !math.IsInf(float64(value), 0)
 }
 
 // ========================================================================

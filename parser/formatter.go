@@ -94,10 +94,41 @@ func formatRawDataToReplay(
 		formattedReplay.GameCommands = &gameCommands
 	}
 	if stats {
-		formattedReplay.Stats = calcStats(&gameCommands, commandList)
+		// Tribute is reported as a command only. Leaving it out of both lists Stats reads keeps the aggregates,
+		// timelines and EAPM series of every player numbered 1–12 as they were before tribute was formatted: a player's
+		// series are sized by their last command, and tribute used to be filed under player 0, so it never lengthened
+		// theirs. Only a Stats entry for player 0 itself can differ: it no longer counts other players' tributes.
+		formattedReplay.Stats = calcStatsWithoutTribute(gameCommands, *commandList)
 	}
 
 	return formattedReplay, nil
+}
+
+// calcStatsWithoutTribute is calcStats over the commands with every tribute order removed from both lists.
+func calcStatsWithoutTribute(commands []ReplayGameCommand, rawCommands []RawGameCommand) *map[int]ReplayStats {
+	statsCommands := commandsWithoutType(commands, "tribute")
+	statsRawCommands := rawCommandsWithoutType(rawCommands, tributeCommandType)
+	return calcStats(&statsCommands, &statsRawCommands)
+}
+
+func rawCommandsWithoutType(commands []RawGameCommand, commandType int) []RawGameCommand {
+	kept := make([]RawGameCommand, 0, len(commands))
+	for _, command := range commands {
+		if command.CommandType() != commandType {
+			kept = append(kept, command)
+		}
+	}
+	return kept
+}
+
+func commandsWithoutType(commands []ReplayGameCommand, commandType string) []ReplayGameCommand {
+	kept := make([]ReplayGameCommand, 0, len(commands))
+	for _, command := range commands {
+		if command.CommandType != commandType {
+			kept = append(kept, command)
+		}
+	}
+	return kept
 }
 
 func readBuildString(data *[]byte, node Node) (string, error) {
