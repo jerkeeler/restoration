@@ -209,8 +209,14 @@ func parseGameCommand(data *[]byte, offset int, lastCommandListIdx int) (RawGame
 	}
 
 	playerId := -1
-	if commandType == 19 {
-		playerId = int(derefedData[tenBytesOffset+7])
+	if commandType == tributeCommandType {
+		// In every tribute record seen (build 606844) the sender list was empty and the sender was the player number
+		// in byte 6 of the 10-byte prefix, the byte that matched the sender of other command types in the recordings
+		// checked. Byte 7, which this read before tribute was formatted, was always 0. An out-of-range byte leaves the
+		// sender unknown rather than failing the whole replay.
+		if prefixPlayer := int(derefedData[tenBytesOffset+6]); prefixPlayer >= 1 && prefixPlayer <= 12 {
+			playerId = prefixPlayer
+		}
 		offset += 4
 	} else {
 		one := readUint16(data, offset)

@@ -112,6 +112,20 @@ Each command type has an entry in the factory built by `BuildCommandFactory()` i
 
 See the table at `gameCommands.go` `BuildCommandFactory()` for the authoritative list. Roughly: 0 task, 1 research, 2 train, 3 build, 4 setGatherPoint, 7 delete, 9 stop, 12 useProtoPower, 13 marketBuySell, 14 ungarrison, 16 resign, 19 tribute, 23 finishUnitTransform, 25 setUnitStance, 26 changeDiplomacy, 34 townBell, 35 autoScoutEvent, 37 changeControlGroup, 38 repair, 41 taunt, 44 cheat, 45 cancelQueuedItem, 48 setFormation, 53 startUnitTransform, 66 autoqueue, 67 toggleAutoUnitAbility, 68 timeShift, 69 buildWallConnector, 71 seekShelter, 72 prequeueTech, 75 prebuyGodPower. Plus opaque-payload entries: 18, 39, 55, 73, 78.
 
+### Tribute (19)
+
+`TributeCommand` (`gameCommands.go`) is formatted as `CommandType: "tribute"` with a `TributePayload`: receiving player, resource (0 gold, 1 wood, 2 food; anything else is `"unknown"` with its `ResourceId`), `Quantity` for the recipient and `Fee`, the sender's charge on top. Everything here was observed on build 606844.
+
+- It is a **recorded order**. The replay holds no balances, so whether the game carried an order out is not in the file.
+- Sender: in every tribute record seen, the sender list was empty and the sender was byte 6 of the 10-byte command prefix (it was read from byte 7, always 0, before tribute was formatted).
+- The tribute dialog issued one command per resource in the same tick.
+- Fee, as observed in 49 orders: exactly 20% of the amount in 24 and exactly 10% in 13 (one sender's rate fell from 20% to 10% within 30 s of ordering Tax Collectors); the other 12 were "send everything" orders, where the amount was stockpile / (1 + that rate), rounded, and the fee the rest of the stockpile. In one watched game, orders of 100 (fee 20) and 226 (fee 45) took 120 and 271 from the sender.
+- Evidence: 16 decoded orders in two multiplayer recordings, 7 of them matched to the game's on-screen "sent to / received from" notices; plus the watched game above.
+- Tribute is left out of EAPM and out of both lists `Stats` reads (`calcStatsWithoutTribute`), so the Stats of every player numbered 1–12 stay as they were before it was formatted; `tribute_stats_test.go` pins that.
+- Exception, player 0: before, every tribute was filed under player 0 and counted in player 0's EAPM series, so a `Stats` entry for player 0 (which exists only if ordinary commands carry sender 0) can differ. No replay this parser accepts is known to have one: the only recordings seen with player-0 commands are a scenario recording (no `MP/ST`, rejected) and captures whose player-0 commands have an empty sender list (rejected with "expecting one"). If either kind is ever accepted, player 0 gets no tribute in its Stats.
+- The playback `PlaybackEvent` for a tribute now carries the sender (it was player 0).
+- `tribute_test.go` covers the decoding over synthetic bytes. A tribute cut off by the end of the file still panics in the command-list footer reader, as it did before; that is not handled here.
+
 ### Adding or fixing a command type
 
 There are no test fixtures. The empirical loop:
@@ -128,7 +142,7 @@ When a refiner advances the cursor by a constant (e.g. `offset += 20`), comment 
 
 - `Unknown78` reads `unknown2` at `offset+12`; `3` means a vector follows, otherwise `unknown2` uint32 values follow.
 - Formation IDs are hardcoded `0=line, 1=box, 2=spread`; anything else logs a warning and becomes `"unknown"`.
-- Resource IDs only recognize 1=wood, 2=food. Gold / favor / etc. fall through to `"unknown"` — likely incomplete.
+- Market resource IDs only recognize 1=wood, 2=food (gold is the currency). Tribute has its own table that adds 0=gold.
 - `cheatCommand` stores the cheat ID but does not yet resolve the name (TODO in `gameCommands.go`).
 - `header.go` has a `kL` node it explicitly skips with a TODO. Purpose unknown.
 - Winner detection assumes 1v1: `Winner = !losingTeams[teamId]`. Team-game correctness is best-effort.
